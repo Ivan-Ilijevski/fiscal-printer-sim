@@ -16,6 +16,7 @@ import {
   ReceiptRenderDeps,
   RawSymbol,
   calculateReceiptHeight,
+  computeFontMetrics,
   renderReceipt,
 } from '@/lib/receipt-render';
 import { DecodeMessage } from '@/lib/datamatrix';
@@ -130,7 +131,13 @@ export default function ReceiptRenderer({ receiptData, onCanvasReady, zoom = 1, 
     if (!ctx) return;
 
     const width = RECEIPT_WIDTH;
-    const height = calculateReceiptHeight(receiptData);
+    // Measured before the resize below, which resets context state; wrapped item names need it.
+    const { maxCharactersPerLine } = computeFontMetrics(
+      ctx as unknown as Receipt2DContext,
+      receiptData,
+      'monospace'
+    );
+    const height = calculateReceiptHeight(receiptData, maxCharactersPerLine);
 
     canvas.width = width;
     canvas.height = height;

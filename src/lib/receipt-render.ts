@@ -142,12 +142,31 @@ export function computeFontMetrics(
   return { maxCharactersPerLine: Math.floor(RECEIPT_WIDTH / avgCharWidth), avgCharWidth };
 }
 
-export function calculateReceiptHeight(data: ReceiptData): number {
+/** The "qty x price" text printed right-aligned on an item's first line. */
+function itemQuantityText(item: ReceiptData['items'][number]): string {
+  return `${item.quantity} x ${item.price.toFixed(2).replace('.', ',')}  `;
+}
+
+/**
+ * Body lines one item occupies. The renderer always spends two (quantity line, then name + price),
+ * and a name that wraps takes one per wrapped line instead — so this must mirror the drawing loop.
+ */
+function itemLineCount(item: ReceiptData['items'][number], maxCharactersPerLine: number): number {
+  const wrapped = wrapTextKing(item.name, maxCharactersPerLine - itemQuantityText(item).length);
+  return Math.max(2, countLines(wrapped));
+}
+
+/**
+ * `maxCharactersPerLine` comes from `computeFontMetrics`, so long item names that wrap are counted
+ * and the canvas is tall enough for what `renderReceipt` draws.
+ */
+export function calculateReceiptHeight(data: ReceiptData, maxCharactersPerLine: number): number {
   // Header: receipt type + number + store info (4 lines)
   const headerHeight = (data.headerFontSpacing * 2) + (data.bodyFontSpacing * 3) + 60;
 
   // Items
-  const itemsHeight = data.items.length * data.bodyFontSpacing;
+  const itemLines = data.items.reduce((sum, item) => sum + itemLineCount(item, maxCharactersPerLine), 0);
+  const itemsHeight = itemLines * data.bodyFontSpacing;
 
   // VAT sections and totals (approximately 15-20 lines)
   const vatSectionHeight = data.bodyFontSpacing * 20;
@@ -234,7 +253,7 @@ export function renderReceipt(
   ctx.textAlign = 'left';
 
   data.items.forEach(item => {
-    const itemLine = `${item.quantity} x ${item.price.toFixed(2).replace('.', ',')}  `;
+    const itemLine = itemQuantityText(item);
     const totalPrice = item.price * item.quantity;
     const priceText = `${totalPrice.toFixed(2).replace('.', ',')} ${item.vatType==='A'?'А':item.vatType==='B'?'Б':item.vatType==='V'?'В':'Г'}`;
     // си имаат две линии за текст ако има повеќе артикли
@@ -419,6 +438,8 @@ export function renderReceipt(
 
 // Dynamic Width (Build Regex)
 function wrapTextKing(s: string, w: number): string {
+  // A zero or negative budget (huge font, long qty text) would make an invalid `{1,0}` quantifier.
+  w = Math.max(1, Math.floor(w));
   return s.replace(
     new RegExp(`(?![^\\n]{1,${w}}$)([^\\n]{1,${w}})\\s`, 'g'), '$1\n'
   );

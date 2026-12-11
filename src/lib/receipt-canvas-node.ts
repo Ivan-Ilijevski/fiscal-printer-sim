@@ -21,6 +21,7 @@ import {
   Receipt2DContext,
   ReceiptRenderDeps,
   calculateReceiptHeight,
+  computeFontMetrics,
   renderReceipt,
 } from '@/lib/receipt-render';
 
@@ -166,9 +167,15 @@ export async function renderReceiptPng(receiptData: ReceiptData): Promise<Server
   const { data, fontFallbacks } = resolveFontFamilies(receiptData);
 
   const width = RECEIPT_WIDTH;
+  // Item names wrap against the measured font, so measure on a scratch context first.
+  const { maxCharactersPerLine } = computeFontMetrics(
+    createCanvas(width, 1).getContext('2d') as unknown as Receipt2DContext,
+    data,
+    FONT_FALLBACK
+  );
   // The height calculation is fractional; a canvas is whole pixels. Truncating here rather than
   // letting createCanvas do it silently keeps the reported height equal to the PNG's real one.
-  const height = Math.trunc(calculateReceiptHeight(data));
+  const height = Math.trunc(calculateReceiptHeight(data, maxCharactersPerLine));
 
   const canvas = createCanvas(width, height);
   const ctx = canvas.getContext('2d');
