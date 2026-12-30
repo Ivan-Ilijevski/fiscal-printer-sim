@@ -3,14 +3,28 @@ import { notFound, redirect } from "next/navigation";
 import { NextIntlClientProvider } from "next-intl";
 import { getMessages } from "next-intl/server";
 import { AuthSessionProvider } from "@/components/auth/SessionProvider";
+import PwaRegistrar from "@/components/PwaRegistrar";
 import { getSessionFromCookies } from "@/lib/auth/session";
 import { isLocale } from "@/i18n/config";
 import { fontVariables } from "@/lib/fonts";
 import "../globals.css";
 
 export const metadata: Metadata = {
-  title: "Fiscal Printer Simulator",
-  description: "Generate thermal receipt images",
+  title: "Fiscal Printer & MT53 Photo Studio",
+  description: "Thermal receipt simulator and HPRT MT53 2x3 ZINK photo & collage print studio",
+  manifest: "/manifest.webmanifest",
+  icons: {
+    icon: [
+      { url: "/icon-192.png", sizes: "192x192", type: "image/png" },
+      { url: "/icon-512.png", sizes: "512x512", type: "image/png" },
+    ],
+    apple: [{ url: "/apple-touch-icon.png", sizes: "180x180", type: "image/png" }],
+  },
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "default",
+    title: "Print Studio",
+  },
 };
 
 export const viewport = {
@@ -53,6 +67,7 @@ export default async function LocaleLayout({
   return (
     <html lang={locale}>
       <body className={`${fontVariables} grain antialiased`}>
+        <PwaRegistrar />
         <NextIntlClientProvider locale={locale} messages={messages}>
           <AuthSessionProvider session={session}>{children}</AuthSessionProvider>
         </NextIntlClientProvider>
