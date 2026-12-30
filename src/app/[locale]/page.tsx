@@ -4,9 +4,7 @@ import { useEffect, useState } from 'react';
 import { useTranslations } from 'next-intl';
 import PreviewPanel from '@/components/PreviewPanel';
 import ReceiptForm from '@/components/ReceiptForm';
-import LanguageSwitcher from '@/components/LanguageSwitcher';
-import { useAuthSession } from '@/components/auth/SessionProvider';
-import SignOutButton from '@/components/auth/SignOutButton';
+import AppHeader from '@/components/AppHeader';
 import { ReceiptData } from '@/types/receipt';
 import { formatDenar } from '@/utils/VATCalc';
 import {
@@ -24,8 +22,6 @@ export default function Home() {
   const [selectedPresetId, setSelectedPresetId] = useState<string | undefined>();
   const [previewOpen, setPreviewOpen] = useState(false);
   const t = useTranslations();
-  const { user } = useAuthSession();
-  const displayName = user.name ?? user.email;
 
   useEffect(() => {
     setCustomPresets(loadCustomPresets());
@@ -98,27 +94,7 @@ export default function Home() {
   return (
     <div className="min-h-screen-safe relative z-[2]">
       <div className="mx-auto max-w-[1500px] px-5 pt-8 pb-28 sm:px-8 xl:pb-12">
-        <header className="rise mb-12 border-b-2 border-ink pb-6">
-          <div className="flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
-            <div>
-              <h1 className="font-display text-[clamp(1.9rem,4vw,2.85rem)] leading-[1.05] font-bold tracking-[-0.02em] text-ink">
-                {t('title')}
-              </h1>
-              <p className="label-mono mt-2.5">{t('specLine')}</p>
-            </div>
-
-            <div className="flex items-center justify-between gap-4 sm:justify-end">
-              <div className="min-w-0">
-                <p className="truncate font-mono text-[12px] text-ink">{displayName}</p>
-                <p className="truncate font-mono text-[11px] text-ink-3">{user.email}</p>
-              </div>
-              <div className="flex shrink-0 items-center gap-2">
-                <LanguageSwitcher />
-                <SignOutButton />
-              </div>
-            </div>
-          </div>
-        </header>
+        <AppHeader activeTab="receipts" title={t('title')} specLine={t('specLine')} />
 
         <div className="grid grid-cols-1 gap-14 xl:grid-cols-[minmax(0,1fr)_minmax(0,460px)] xl:gap-16">
           {/* Editor — the only thing in flow on mobile */}
