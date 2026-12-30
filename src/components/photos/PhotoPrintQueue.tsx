@@ -5,7 +5,8 @@ import { useTranslations } from 'next-intl';
 import { TiMiniPrinter, bluetoothAvailability, preparePngImage } from 'web-timini-print';
 import { Button } from '@/components/ui/button';
 import { MT53_PACK_SHEETS } from '@/lib/mt53-photo';
-import { QueuedPrintItem, QueueItemStatus } from '@/lib/photo-queue-db';
+import { QueueItemStatus, QueueTargetPrinter, QueuedPrintItem } from '@/lib/photo-queue-db';
+import { blobToExactThermalRaster } from '@/lib/thermal-photo';
 import {
   MT53_BLE_CHANNELS,
   Mt53BleChannel,
@@ -25,6 +26,7 @@ import {
 import { FEED_STEPS, PRINT_BLACKENING, PRINTER_OPTIONS, describePrinterError } from '@/lib/printer';
 
 interface PhotoPrintQueueProps {
+  printerMode: QueueTargetPrinter;
   items: QueuedPrintItem[];
   open: boolean;
   onClose: () => void;
@@ -39,6 +41,7 @@ interface PhotoPrintQueueProps {
 type BleState = 'checking' | 'unsupported' | 'idle' | 'connecting' | 'ready' | 'printing';
 
 export default function PhotoPrintQueue({
+  printerMode,
   items,
   open,
   onClose,
@@ -135,8 +138,11 @@ export default function PhotoPrintQueue({
   }, [open, onClose]);
 
   const pendingItems = items.filter((item) => item.status === 'queued' || item.status === 'failed');
+  const mt53PendingItems = pendingItems.filter((item) => (item.targetPrinter ?? 'mt53') === 'mt53');
+  const x5PendingItems = pendingItems.filter((item) => item.targetPrinter === 'x5');
+  const effectiveX5Pending = x5PendingItems.length > 0 ? x5PendingItems : pendingItems;
   const sentCount = items.filter((item) => item.status === 'sent').length;
-  const packsNeeded = pendingItems.length > 0 ? (pendingItems.length / MT53_PACK_SHEETS).toFixed(1) : '0';
+  const packsNeeded = mt53PendingItems.length > 0 ? (mt53PendingItems.length / MT53_PACK_SHEETS).toFixed(1) : '0';
 
   // --- MT53 Direct BLE handlers ---
   async function releaseMt53() {
@@ -201,15 +207,16 @@ export default function PhotoPrintQueue({
 
   async function handlePrintQueueToMt53() {
     const printer = mt53Ref.current;
-    if (mt53State !== 'ready' || !printer || pendingItems.length === 0) return;
+    const batch = mt53PendingItems.length > 0 ? mt53PendingItems : pendingItems;
+    if (mt53State !== 'ready' || !printer || batch.length === 0) return;
 
     setMt53State('printing');
     setMt53Message(null);
 
-    for (let i = 0; i < pendingItems.length; i++) {
-      const item = pendingItems[i];
+    for (let i = 0; i < batch.length; i++) {
+      const item = batch[i];
       onUpdateStatus([item.id], 'printing');
-      setMt53Progress({ current: i + 1, total: pendingItems.length, percent: 0, phase: 'sending' });
+      setMt53Progress({ current: i + 1, total: batch.length, percent: 0, phase: 'sending' });
 
       const skipController = new AbortController();
       mt53SkipWaitRef.current = skipController;
@@ -223,7 +230,7 @@ export default function PhotoPrintQueue({
             const percent = total > 0 ? Math.round((sent / total) * 100) : 0;
             setMt53Progress((prev) => ({
               current: i + 1,
-              total: pendingItems.length,
+              total: batch.length,
               percent,
               phase: percent >= 100 ? 'printing' : 'sending',
               printerStatusLabel: prev?.printerStatusLabel,
@@ -233,7 +240,7 @@ export default function PhotoPrintQueue({
             setMt53Progress((prev) =>
               prev
                 ? { ...prev, phase: 'printing', printerStatusLabel: label }
-                : { current: i + 1, total: pendingItems.length, percent: 100, phase: 'printing', printerStatusLabel: label }
+                : { current: i + 1, total: batch.length, percent: 100, phase: 'printing', printerStatusLabel: label }
             );
           },
         });
@@ -253,7 +260,7 @@ export default function PhotoPrintQueue({
 
     setMt53Progress(null);
     setMt53State('ready');
-    setMt53Message(t('mt53QueueFinished', { count: pendingItems.length }));
+    setMt53Message(t('mt53QueueFinished', { count: batch.length }));
   }
 
   // --- Share / Download handlers ---
@@ -355,25 +362,29 @@ export default function PhotoPrintQueue({
 
   async function handlePrintQueueToX5() {
     const printer = x5Ref.current;
-    if (x5State !== 'ready' || !printer || pendingItems.length === 0) return;
+    const batch = effectiveX5Pending;
+    if (x5State !== 'ready' || !printer || batch.length === 0) return;
 
     setX5State('printing');
     setX5Message(null);
 
-    for (let i = 0; i < pendingItems.length; i++) {
-      const item = pendingItems[i];
+    for (let i = 0; i < batch.length; i++) {
+      const item = batch[i];
       onUpdateStatus([item.id], 'printing');
-      setX5Progress({ current: i + 1, total: pendingItems.length, percent: 0 });
+      setX5Progress({ current: i + 1, total: batch.length, percent: 0 });
 
       try {
-        const pngFile = await blobToPngFile(item.blob, item.fileName);
-        const { raster } = await preparePngImage(pngFile);
+        // Use bit-exact MonoRaster for 384px pre-dithered thermal photos so the user's chosen
+        // dithering algorithm (Floyd-Steinberg, Bayer, Stucki, etc.) prints pixel-for-pixel.
+        const exactRaster = await blobToExactThermalRaster(item.blob);
+        const raster = exactRaster ?? (await preparePngImage(await blobToPngFile(item.blob, item.fileName))).raster;
+
         await printer.printRasterImage(raster, {
-          blackening: PRINT_BLACKENING,
+          blackening: item.blackening ?? PRINT_BLACKENING,
           progress: (sent, total) =>
             setX5Progress({
               current: i + 1,
-              total: pendingItems.length,
+              total: batch.length,
               percent: total > 0 ? Math.round((sent / total) * 100) : 0,
             }),
         });
@@ -394,7 +405,7 @@ export default function PhotoPrintQueue({
 
     setX5Progress(null);
     setX5State('ready');
-    setX5Message(t('x5QueueFinished', { count: pendingItems.length }));
+    setX5Message(t('x5QueueFinished', { count: batch.length }));
   }
 
   async function handleInspectMt53() {
@@ -565,106 +576,168 @@ export default function PhotoPrintQueue({
 
         {/* Footer output controls */}
         <div className="pb-safe shrink-0 space-y-3 border-t border-rule bg-paper px-5 pt-4 xl:bg-transparent xl:px-0 xl:pb-0">
-          {/* Direct HPRT MT53 BLE Print */}
-          <div className="space-y-2">
-            <p className="label-mono">{t('mt53OutputHeading')}</p>
-
-            {mt53State === 'ready' || mt53State === 'printing' ? (
-              <div className="space-y-2 border border-ink bg-sheet p-3">
-                <div className="grid grid-cols-2 gap-2">
-                  <Button
-                    type="button"
-                    disabled={mt53State === 'printing' || pendingItems.length === 0}
-                    onClick={handlePrintQueueToMt53}
-                  >
-                    {t('mt53PrintQueue', { count: pendingItems.length })}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    disabled={mt53State === 'printing'}
-                    onClick={handleDisconnectMt53}
-                  >
-                    {tPrinter('printer.disconnect')}
-                  </Button>
-                </div>
-
-                {mt53Info && (
-                  <div className="space-y-1.5">
-                    <p className="label-mono text-ink">
-                      {mt53Info.name}
-                      {mt53Info.battery !== null ? ` · ${mt53Info.battery}%` : ''}
-                      {mt53Info.firmware ? ` · FW ${mt53Info.firmware}` : ''}
-                    </p>
-                    <div className="flex flex-wrap items-center gap-1">
-                      <span className="label-mono">{t('mt53ChannelLabel')}:</span>
-                      {MT53_BLE_CHANNELS.map((ch) => (
-                        <button
-                          key={ch.id}
-                          type="button"
-                          disabled={mt53State === 'printing'}
-                          onClick={() => handleSwitchMt53Channel(ch.id)}
-                          className={`border px-1.5 py-0.5 font-mono text-[10px] transition-colors ${
-                            mt53Info.channelId === ch.id
-                              ? 'border-ink bg-ink text-paper'
-                              : 'border-rule bg-paper-2 text-ink-3 hover:text-ink'
-                          }`}
-                        >
-                          {ch.id.toUpperCase()}
-                        </button>
-                      ))}
-                    </div>
+          {/* Primary X5 / X5h BLE block when in Thermal mode */}
+          {printerMode === 'x5' && (
+            <div className="space-y-2">
+              <p className="label-mono">{t('x5BleTitle')}</p>
+              {x5State === 'unsupported' || x5State === 'checking' ? (
+                <p className="label-mono">
+                  {x5State === 'unsupported' ? tPrinter('printer.unsupported') : tPrinter('printer.heading')}
+                </p>
+              ) : x5State === 'ready' || x5State === 'printing' ? (
+                <div className="space-y-2 border border-ink bg-sheet p-3">
+                  <div className="grid grid-cols-2 gap-2">
+                    <Button
+                      type="button"
+                      disabled={x5State === 'printing' || effectiveX5Pending.length === 0}
+                      onClick={handlePrintQueueToX5}
+                    >
+                      {t('x5PrintQueue', { count: effectiveX5Pending.length })}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={x5State === 'printing'}
+                      onClick={handleDisconnectX5}
+                    >
+                      {tPrinter('printer.disconnect')}
+                    </Button>
                   </div>
-                )}
-
-                {mt53Progress && (
-                  <div className="flex items-center justify-between gap-2">
+                  <p className="label-mono">{tPrinter('printer.connectedTo', { device: x5DeviceName })}</p>
+                  {x5Progress && (
                     <p className="label-mono tabular text-stamp">
-                      {mt53Progress.phase === 'printing'
-                        ? t('mt53PrintingWait', {
-                            current: mt53Progress.current,
-                            total: mt53Progress.total,
-                            status: mt53Progress.printerStatusLabel ?? t('mt53PrintingDefault'),
-                          })
-                        : t('mt53Progress', {
-                            current: mt53Progress.current,
-                            total: mt53Progress.total,
-                            percent: mt53Progress.percent,
-                          })}
+                      {t('x5Progress', {
+                        current: x5Progress.current,
+                        total: x5Progress.total,
+                        percent: x5Progress.percent,
+                      })}
                     </p>
-                    {mt53Progress.phase === 'printing' && (
-                      <button
+                  )}
+                </div>
+              ) : (
+                <Button
+                  type="button"
+                  className="w-full"
+                  disabled={x5State === 'connecting'}
+                  onClick={handleConnectX5}
+                >
+                  {x5State === 'connecting' ? tPrinter('printer.connecting') : t('x5Connect')}
+                </Button>
+              )}
+              {x5Message && (
+                <p className="label-mono text-ink-2" role="status">
+                  {x5Message}
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* Direct HPRT MT53 BLE Print (primary in MT53 mode) */}
+          <div className="space-y-2">
+            {printerMode === 'mt53' && (
+              <>
+                <p className="label-mono">{t('mt53OutputHeading')}</p>
+
+                {mt53State === 'ready' || mt53State === 'printing' ? (
+                  <div className="space-y-2 border border-ink bg-sheet p-3">
+                    <div className="grid grid-cols-2 gap-2">
+                      <Button
                         type="button"
-                        onClick={() => mt53SkipWaitRef.current?.abort()}
-                        className="label-mono shrink-0 text-ink-2 underline hover:text-ink"
+                        disabled={mt53State === 'printing' || (mt53PendingItems.length === 0 && pendingItems.length === 0)}
+                        onClick={handlePrintQueueToMt53}
                       >
-                        {t('mt53SkipWait')}
-                      </button>
+                        {t('mt53PrintQueue', {
+                          count: mt53PendingItems.length > 0 ? mt53PendingItems.length : pendingItems.length,
+                        })}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={mt53State === 'printing'}
+                        onClick={handleDisconnectMt53}
+                      >
+                        {tPrinter('printer.disconnect')}
+                      </Button>
+                    </div>
+
+                    {mt53Info && (
+                      <div className="space-y-1.5">
+                        <p className="label-mono text-ink">
+                          {mt53Info.name}
+                          {mt53Info.battery !== null ? ` · ${mt53Info.battery}%` : ''}
+                          {mt53Info.firmware ? ` · FW ${mt53Info.firmware}` : ''}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span className="label-mono">{t('mt53ChannelLabel')}:</span>
+                          {MT53_BLE_CHANNELS.map((ch) => (
+                            <button
+                              key={ch.id}
+                              type="button"
+                              disabled={mt53State === 'printing'}
+                              onClick={() => handleSwitchMt53Channel(ch.id)}
+                              className={`border px-1.5 py-0.5 font-mono text-[10px] transition-colors ${
+                                mt53Info.channelId === ch.id
+                                  ? 'border-ink bg-ink text-paper'
+                                  : 'border-rule bg-paper-2 text-ink-3 hover:text-ink'
+                              }`}
+                            >
+                              {ch.id.toUpperCase()}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {mt53Progress && (
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="label-mono tabular text-stamp">
+                          {mt53Progress.phase === 'printing'
+                            ? t('mt53PrintingWait', {
+                                current: mt53Progress.current,
+                                total: mt53Progress.total,
+                                status: mt53Progress.printerStatusLabel ?? t('mt53PrintingDefault'),
+                              })
+                            : t('mt53Progress', {
+                                current: mt53Progress.current,
+                                total: mt53Progress.total,
+                                percent: mt53Progress.percent,
+                              })}
+                        </p>
+                        {mt53Progress.phase === 'printing' && (
+                          <button
+                            type="button"
+                            onClick={() => mt53SkipWaitRef.current?.abort()}
+                            className="label-mono shrink-0 text-ink-2 underline hover:text-ink"
+                          >
+                            {t('mt53SkipWait')}
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {mt53Logs.length > 0 && (
+                      <pre className="max-h-24 overflow-auto border border-rule bg-paper-2 p-2 font-mono text-[10px] leading-snug text-ink-2">
+                        {mt53Logs.join('\n')}
+                      </pre>
                     )}
                   </div>
-                )}
+                ) : mt53State !== 'unsupported' && mt53State !== 'checking' ? (
+                  <Button
+                    type="button"
+                    className="w-full"
+                    disabled={mt53State === 'connecting'}
+                    onClick={handleConnectMt53}
+                  >
+                    {mt53State === 'connecting' ? tPrinter('printer.connecting') : t('mt53Connect')}
+                  </Button>
+                ) : null}
 
-                {mt53Logs.length > 0 && (
-                  <pre className="max-h-24 overflow-auto border border-rule bg-paper-2 p-2 font-mono text-[10px] leading-snug text-ink-2">
-                    {mt53Logs.join('\n')}
-                  </pre>
+                {mt53Message && (
+                  <p className="label-mono text-ink-2" role="status">
+                    {mt53Message}
+                  </p>
                 )}
-              </div>
-            ) : mt53State !== 'unsupported' && mt53State !== 'checking' ? (
-              <Button
-                type="button"
-                className="w-full"
-                disabled={mt53State === 'connecting'}
-                onClick={handleConnectMt53}
-              >
-                {mt53State === 'connecting' ? tPrinter('printer.connecting') : t('mt53Connect')}
-              </Button>
-            ) : null}
-
-            {mt53Message && (
-              <p className="label-mono text-ink-2" role="status">
-                {mt53Message}
-              </p>
+              </>
             )}
 
             {/* Share to HeyPhoto / Download fallback */}

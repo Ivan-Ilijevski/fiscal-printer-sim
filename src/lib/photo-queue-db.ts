@@ -11,6 +11,7 @@ const QUEUE_STORE = 'queue';
 const INCOMING_STORE = 'incoming';
 
 export type QueueItemStatus = 'queued' | 'printing' | 'sent' | 'failed';
+export type QueueTargetPrinter = 'mt53' | 'x5';
 
 export interface QueuedPrintItem {
   id: string;
@@ -22,9 +23,13 @@ export interface QueuedPrintItem {
   createdAt: number;
   order: number;
   status: QueueItemStatus;
+  /** Target printer this queued asset was prepared for (`mt53` 640×960 color or `x5` 384px 1-bit). */
+  targetPrinter?: QueueTargetPrinter;
+  /** Optional X5/X5h print blackening depth (1–5). */
+  blackening?: number;
   /** Shared group id for tiles belonging to the same split collage. */
   groupId?: string;
-  /** Human-readable badge such as `R1·C2 (2/3)` or `2×3"`. */
+  /** Human-readable badge such as `R1·C2 (2/3)`, `2×3"`, or `X5h · Fiscal · Bayer`. */
   tileLabel?: string;
   tileIndex?: number;
   tileTotal?: number;

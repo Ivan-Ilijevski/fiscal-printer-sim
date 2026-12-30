@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'next-intl';
 import AppHeader from '@/components/AppHeader';
 import LightroomImportCard from '@/components/photos/LightroomImportCard';
-import PhotoComposer, { LoadedSourcePhoto } from '@/components/photos/PhotoComposer';
+import PhotoComposer, { EnqueuedThermalPhoto, LoadedSourcePhoto } from '@/components/photos/PhotoComposer';
 import PhotoPrintQueue from '@/components/photos/PhotoPrintQueue';
 import {
   PhotoComposeSettings,
@@ -13,12 +13,18 @@ import {
   renderCollageTiles,
 } from '@/lib/mt53-photo';
 import {
-  QueuedPrintItem,
   QueueItemStatus,
+  QueueTargetPrinter,
+  QueuedPrintItem,
   consumeIncomingSharedPhotos,
   loadPrintQueue,
   savePrintQueueItems,
 } from '@/lib/photo-queue-db';
+import {
+  ThermalPhotoSettings,
+  renderThermalPhotoCanvas,
+  thermalCanvasToPngBlob,
+} from '@/lib/thermal-photo';
 
 function decodeBase64HashImport(hash: string): { blob: Blob; name: string } | null {
   if (!hash.startsWith('#import=')) return null;
@@ -48,6 +54,7 @@ function decodeBase64HashImport(hash: string): { blob: Blob; name: string } | nu
 export default function PhotosPage() {
   const t = useTranslations('photos');
 
+  const [printerMode, setPrinterMode] = useState<QueueTargetPrinter>('mt53');
   const [sources, setSources] = useState<LoadedSourcePhoto[]>([]);
   const [activeSourceId, setActiveSourceId] = useState<string | null>(null);
   const [queue, setQueue] = useState<QueuedPrintItem[]>([]);
@@ -148,6 +155,7 @@ export default function PhotosPage() {
           createdAt: now + idx,
           order: baseOrder + idx,
           status: 'queued',
+          targetPrinter: 'mt53',
           groupId,
           tileLabel: tile.label,
           tileIndex: tile.index,
@@ -157,6 +165,60 @@ export default function PhotosPage() {
       return [...prev, ...additions];
     });
   }, []);
+
+  const handleEnqueueThermalPhoto = useCallback((photo: EnqueuedThermalPhoto, sourceName: string) => {
+    const now = Date.now();
+    setQueue((prev) => [
+      ...prev,
+      {
+        id: `qx-${now}-${Math.random().toString(36).slice(2, 7)}`,
+        name: sourceName,
+        fileName: photo.fileName,
+        blob: photo.blob,
+        width: photo.width,
+        height: photo.height,
+        createdAt: now,
+        order: prev.length,
+        status: 'queued',
+        targetPrinter: 'x5',
+        blackening: photo.blackening,
+        tileLabel: photo.label,
+      },
+    ]);
+  }, []);
+
+  const handleEnqueueAllThermalSources = useCallback(
+    async (settings: ThermalPhotoSettings, fiscalLogo: HTMLImageElement | null) => {
+      if (sources.length === 0 || isBatchQueuing) return;
+      setIsBatchQueuing(true);
+      try {
+        for (const src of sources) {
+          const { image, objectUrl } = await loadImageFromBlob(src.blob);
+          try {
+            const canvas = renderThermalPhotoCanvas(image, settings, fiscalLogo);
+            const blob = await thermalCanvasToPngBlob(canvas);
+            const base = src.name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]+/g, '-').slice(0, 32) || 'photo';
+            handleEnqueueThermalPhoto(
+              {
+                blob,
+                fileName: `x5h-${settings.style}-${settings.dithering}-${base}.png`,
+                width: canvas.width,
+                height: canvas.height,
+                label: `X5h · ${t(`thermal.style_${settings.style}`)} · ${t(`thermal.dither_${settings.dithering}`)}`,
+                blackening: settings.blackening,
+              },
+              src.name
+            );
+          } finally {
+            URL.revokeObjectURL(objectUrl);
+          }
+        }
+      } finally {
+        setIsBatchQueuing(false);
+      }
+    },
+    [sources, isBatchQueuing, handleEnqueueThermalPhoto, t]
+  );
 
   const handleEnqueueAllSources = useCallback(
     async (settings: PhotoComposeSettings) => {
@@ -250,19 +312,24 @@ export default function PhotosPage() {
         <div className="grid grid-cols-1 gap-14 xl:grid-cols-[minmax(0,1fr)_minmax(0,440px)] xl:gap-16">
           <div className="min-w-0">
             <PhotoComposer
+              printerMode={printerMode}
+              onPrinterModeChange={setPrinterMode}
               sources={sources}
               activeSourceId={activeSourceId}
               onSelectSource={setActiveSourceId}
               onRemoveSource={handleRemoveSource}
               onAddFiles={addIncomingFiles}
               onEnqueueTiles={handleEnqueueTiles}
+              onEnqueueThermalPhoto={handleEnqueueThermalPhoto}
               onEnqueueAllSources={handleEnqueueAllSources}
+              onEnqueueAllThermalSources={handleEnqueueAllThermalSources}
               isBatchQueuing={isBatchQueuing}
             />
           </div>
 
           <div className="xl:sticky xl:top-8 xl:h-[calc(100dvh-4rem)] xl:self-start">
             <PhotoPrintQueue
+              printerMode={printerMode}
               items={queue}
               open={queueOpen}
               onClose={() => setQueueOpen(false)}
